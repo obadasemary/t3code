@@ -1,3 +1,5 @@
+import { useThreadStructureValue } from "../../state/use-thread-detail";
+import { hasThreadArtifacts } from "@t3tools/client-runtime/thread-artifacts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
@@ -138,6 +140,7 @@ function PaletteRow(props: {
   const mutedForegroundClassName = props.selected
     ? "text-thread-selected-foreground-muted"
     : "text-foreground-muted";
+  const gt = useGT();
   const m = useMessages();
   const detail = props.searchMatch ? (
     <ThreadSearchMatchExcerpt
@@ -228,6 +231,11 @@ function PaletteRow(props: {
         </View>
         {detail ? <View className="ps-10">{detail}</View> : null}
       </View>
+      {props.item.offline ? (
+        <Text className={cn("text-sm", mutedForegroundClassName)}>
+          {gt({ context: "connection status" })`Offline`}
+        </Text>
+      ) : null}
       {props.index < 9 ? (
         <NativeText
           numberOfLines={1}
@@ -259,6 +267,7 @@ export function CommandPalette(props: {
   const sidebarOrderedProjects = useProjectsInSidebarOrder(projects);
   const threads = usePaletteThreadShells();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
+  const hasArtifacts = useThreadStructureValue(activeThreadRef, hasThreadArtifacts);
   const activeThread = useQuietThreadShell(activeThreadRef);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -342,6 +351,13 @@ export function CommandPalette(props: {
         title: gt`New thread in…`,
         searchTerms: ["new task", "chat", "create", "project"],
         run: () => runCommand("newTask"),
+      },
+      {
+        key: "arrangeThreads",
+        kind: "action",
+        title: gt`Arrange threads`,
+        searchTerms: ["reorder", "organize", "pin", "group", "sort"],
+        run: () => runCommand("arrangeThreads"),
       },
       {
         key: "addProject",
@@ -462,6 +478,7 @@ export function CommandPalette(props: {
       actions.unshift({
         key: "newThread",
         kind: "action",
+        offline: activeProject.offline,
         title: gt`New thread in ${{ project: activeProject.title }}`,
         searchTerms: ["new task", "chat", "create"],
         run: () => {
@@ -497,6 +514,15 @@ export function CommandPalette(props: {
           run: () => runCommand(command),
         })),
       );
+      if (hasArtifacts) {
+        actions.push({
+          key: "artifacts",
+          kind: "action",
+          title: gt`Show artifacts`,
+          searchTerms: ["claude", "artifacts", "published", "pages"],
+          run: () => navigation.navigate("ThreadArtifacts", activeThreadRef),
+        });
+      }
       if (canShareWithGuest) {
         actions.push({
           key: "shareWithGuest",
@@ -544,6 +570,7 @@ export function CommandPalette(props: {
           key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
           kind: "project",
           project,
+          offline: project.offline,
           title: project.title,
           detail: gt`New thread · ${{ environment: savedConnectionsById[project.environmentId]?.environmentLabel ?? project.environmentId }}`,
           searchTerms: [...(pathTerm ? [pathTerm] : []), "new thread", "project"],
@@ -602,6 +629,7 @@ export function CommandPalette(props: {
     selectTab,
     activeThread,
     activeThreadRef,
+    hasArtifacts,
     boringSidebarEnabled,
     savePreferences,
     environments.length,
@@ -839,6 +867,7 @@ export function CommandPalette(props: {
                   contentMatchByKey,
                   query: search.query,
                 }}
+                onTouchStart={search.holdOrder}
                 keyboardShouldPersistTaps="handled"
                 keyExtractor={(item) => item.key}
                 estimatedItemSize={ROW_MIN_HEIGHT}

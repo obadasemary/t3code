@@ -258,19 +258,19 @@ function subagentEvents(
 }
 
 const insertRunningRunUpdate = (threadId: ThreadId) =>
-  Effect.flatMap(
-    SqlClient.SqlClient,
-    (sql) => sql<{ readonly sequence: number }>`
-      INSERT INTO orchestration_events (
-        event_id, aggregate_kind, stream_id, stream_version, event_type,
-        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
-      ) VALUES (
-        'event:prune:run-running', 'thread', ${threadId},
-        (SELECT MAX(stream_version) + 1 FROM orchestration_events WHERE stream_id = ${threadId}),
-        'run.updated', '2026-11-01T00:00:00.000Z', 'server', '{"status":"running"}', '{}', 2
-      ) RETURNING sequence
-    `,
-  );
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        runEvent(
+          "event:prune:run-running",
+          "run.updated",
+          makeRun(threadId, RunId.make("run:prune:running"), now, { status: "running" }),
+        ),
+      ],
+    });
+  });
 
 const remainingEventIds = (threadId: ThreadId) =>
   Effect.flatMap(
@@ -370,6 +370,7 @@ it.effect.each([
         FROM n
         WHERE ${otherStreams} > 0
       `;
+      (yield* EventStore.EventStoreV2).recent.head = otherStreams;
       yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
       yield* sink.write({ events: subagentEvents(threadId, now, 0) });
       // The stream's newest row borrows prompt A, so it is kept below the boundary.
@@ -495,8 +496,17 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         step("failed", 3, { status: "failed" }),
         step("page", 4, { output: { htmlRender: { attachmentId: "page" } } }),
         step("recording", 5, { toolName: "mcp__t3-code__preview_recording_stop" }),
+        step("artifact", 6, {
+          toolName: "Artifact",
+          input: { file_path: "report.html" },
+          output: {
+            artifact_id: "report",
+            title: "Report",
+            url: "https://claude.ai/artifact/report",
+          },
+        }),
         turnItemUpdatedEvent(`event:${id}:answer`, {
-          ...makeDynamicToolItem(threadId, TurnItemId.make(`${id}/answer`), now, { ordinal: 6 }),
+          ...makeDynamicToolItem(threadId, TurnItemId.make(`${id}/answer`), now, { ordinal: 7 }),
           type: "assistant_message",
           messageId: MessageId.make(`message:${id}`),
           text: "Done",
@@ -547,7 +557,11 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         makeRun(working, RunId.make("run:working"), now, { status: "running" }),
       ),
     ]);
-    const all = ["read", "unnamed", "failed", "page", "recording", "answer"];
+    const sql = yield* SqlClient.SqlClient;
+    // Threads written before artifact tracking have no persistent output flag.
+    yield* sql`UPDATE orchestration_v2_projection_turn_items SET inline_work_output = 0
+      WHERE turn_item_id LIKE '%/artifact'`;
+    const all = ["read", "unnamed", "failed", "page", "recording", "artifact", "answer"];
     const kept = all.slice(2);
     const remaining = Effect.forEach(
       ["child", "main", "side", "working", "forked", "native"],

@@ -68,6 +68,7 @@ interface RightPanelActionsInput {
   readonly rightPanelMaximized: boolean;
   readonly supportsPullRequests: boolean;
   readonly pullRequestsSurfaceAvailable: boolean;
+  readonly artifactsSurfaceAvailable: boolean;
   readonly subagentsSurfaceAvailable: boolean;
   readonly gitCwd: string | null;
   readonly activeProjectCwd: string | null;
@@ -108,6 +109,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     rightPanelMaximized,
     supportsPullRequests,
     pullRequestsSurfaceAvailable,
+    artifactsSurfaceAvailable,
     subagentsSurfaceAvailable,
     gitCwd,
     activeProjectCwd,
@@ -167,8 +169,16 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     onDiffPanelOpen?.();
   };
   const addDiffSurfaceStable = useStableCallback(addDiffSurface);
-  const openChangesFromThreadPanel = () => {
-    addDiffSurface();
+  const openChangesFromThreadPanel = (
+    repositoryPath: string | null,
+    scope: "branch" | "unstaged",
+  ) => {
+    if (!activeThreadRef) return;
+    const diff = useDiffPanelStore.getState();
+    if (repositoryPath === null) diff.selectDefaultScope(activeThreadRef, null);
+    else diff.selectGitScope(activeThreadRef, scope, repositoryPath);
+    useRightPanelStore.getState().open(activeThreadRef, "diff");
+    onDiffPanelOpen?.();
   };
   const openChangesFromThreadPanelStable = useStableCallback(openChangesFromThreadPanel);
   const addFilesSurface = () => {
@@ -181,6 +191,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "pull-requests");
   };
   const addPullRequestsSurfaceStable = useStableCallback(addPullRequestsSurface);
+  const addArtifactsSurface = () => {
+    if (!activeThreadRef || !artifactsSurfaceAvailable) return;
+    useRightPanelStore.getState().open(activeThreadRef, "artifacts");
+  };
+  const addArtifactsSurfaceStable = useStableCallback(addArtifactsSurface);
   const addSubagentsSurface = () => {
     if (!activeThreadRef || !subagentsSurfaceAvailable) return;
     useRightPanelStore.getState().open(activeThreadRef, "subagents");
@@ -369,6 +384,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   return {
     shortcuts,
     activateRightPanelSurfaceStable,
+    addArtifactsSurfaceStable,
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
     addFilesSurfaceStable,

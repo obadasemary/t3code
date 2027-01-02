@@ -4,12 +4,13 @@ import { contextMenuSourceOf } from "../contextMenuSource";
 import {
   preloadPullRequestDetailPanel,
   preloadRightPanelSurface,
+  preloadThreadArtifactsPanel,
   preloadThreadPullRequestsPanel,
 } from "./chat/rightPanelSurfacePreload";
 import type { MessageResolver } from "../i18n/messages";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
-  threadRuntimeIsActive,
+  threadFollowsConnection,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import * as Atom from "effect/reactivity/Atom";
@@ -23,14 +24,7 @@ import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
-import {
-  closestCenter,
-  DndContext,
-  type DragEndEvent,
-  PointerSensor,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
+import { closestCenter, DndContext, type DragEndEvent, useSensor, useSensors } from "@dnd-kit/core";
 import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from "@dnd-kit/modifiers";
 import {
   horizontalListSortingStrategy,
@@ -48,6 +42,7 @@ import {
   ChevronRight,
   FileDiff,
   Files,
+  FileTextIcon,
   Globe2,
   MessagesSquare,
   Plus,
@@ -122,6 +117,7 @@ import { preventThumbButtonFocus, takeThumbButtonNavigation } from "./preview/th
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
 import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { resolvePullRequestReferenceHost } from "./pullRequest/pullRequestDetail.logic";
+import { SidebarPointerSensor } from "./Sidebar.pointer";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
@@ -178,6 +174,7 @@ export interface RightPanelTabsProps {
   onAddFiles: () => void;
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
+  onAddArtifacts: () => void;
   onAddDevice: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
@@ -189,6 +186,7 @@ export interface RightPanelTabsProps {
   filesAvailable: boolean;
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
+  artifactsAvailable: boolean;
   deviceAvailable: boolean;
   subagentsAvailable?: boolean;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
@@ -220,6 +218,7 @@ const SURFACE_DISABLED_REASONS = {
   diff: msg("Diff is only available for server threads in Git repositories."),
   pullRequest: msg("This thread's branch has no pull request yet."),
   pullRequests: msg("This thread has no linked items."),
+  artifacts: msg("No artifacts in this thread yet."),
   device: msg("Devices are only available from a thread."),
   subagents: msg("This thread has no subagents yet."),
   sideChat: msg("Side chats start after the first message."),
@@ -238,7 +237,10 @@ const LAUNCHER_SHORTCUT_BLOCKING_LAYERS = [
   "autocomplete-popup",
 ]
   .map((slot) => `[data-slot="${slot}"]:is([data-open],[data-ending-style])`)
-  .concat('[data-context-menu="true"]')
+  .concat(
+    '[data-context-menu="true"]',
+    '[data-slot="sidebar"][data-mobile="true"]:is([data-open],[data-ending-style])',
+  )
   .join(",");
 
 const SURFACE_UNAVAILABLE_HINTS = {
@@ -248,6 +250,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   diff: msg("Available for Git repositories."),
   pullRequest: msg("No pull request on this branch yet."),
   pullRequests: msg("No linked items available."),
+  artifacts: msg("No artifacts in this thread yet."),
   device: msg("Available from a thread."),
   subagents: msg("No subagents in this thread yet."),
   sideChat: msg("Available after the first message."),
@@ -373,6 +376,7 @@ function RightPanelEmptyState(props: {
   onAddFiles: () => void;
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
+  onAddArtifacts: () => void;
   onAddDevice: () => void;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
@@ -384,6 +388,7 @@ function RightPanelEmptyState(props: {
   filesAvailable: boolean;
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
+  artifactsAvailable: boolean;
   deviceAvailable: boolean;
   subagentsAvailable: boolean;
   sideChatAvailable: boolean;
@@ -391,7 +396,8 @@ function RightPanelEmptyState(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const [highlight, setHighlight] = useState(-1);
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const rows = useRef(new Map<string, HTMLElement>());
 
   const actions = [
     {
@@ -445,6 +451,15 @@ function RightPanelEmptyState(props: {
       onClick: props.onAddPullRequests,
     },
     {
+      label: msg("Artifacts"),
+      icon: FileTextIcon,
+      shortcut: "C",
+      available: props.artifactsAvailable,
+      disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.artifacts),
+      onPreload: preloadThreadArtifactsPanel,
+      onClick: props.onAddArtifacts,
+    },
+    {
       label: msg("Device"),
       description: msg("Watch an iOS Simulator or Android Emulator."),
       icon: Smartphone,
@@ -485,8 +500,12 @@ function RightPanelEmptyState(props: {
   type SurfaceAction = (typeof actions)[number];
 
   const availableActions = actions.filter((action) => action.available);
-  const highlightIndex =
-    availableActions.length === 0 ? -1 : Math.min(highlight, availableActions.length - 1);
+  const rowIndex = (target: EventTarget | null) =>
+    actions.findIndex((action) => rows.current.get(action.shortcut) === target);
+  const setRow = (shortcut: string, row: HTMLElement | null) => {
+    if (row) rows.current.set(shortcut, row);
+    else rows.current.delete(shortcut);
+  };
 
   // The panel's own window: a thread pop-out's panel must not take the main window's keys.
   const view = useOwnerWindow();
@@ -511,31 +530,30 @@ function RightPanelEmptyState(props: {
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (availableActions.length === 0) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+    const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+    if (forward || event.key === "ArrowUp" || event.key === "ArrowLeft") {
+      const onLauncher = event.target === event.currentTarget;
+      const current = onLauncher
+        ? actions.findIndex((action) => action.shortcut === highlight)
+        : rowIndex(event.target);
+      // Leave the profile trigger and its portaled menu in charge of their own keys.
+      if (current === -1 && !onLauncher) return;
       event.preventDefault();
-      setHighlight((highlightIndex + 1) % availableActions.length);
-      return;
-    }
-    if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      event.preventDefault();
-      setHighlight(
-        highlightIndex === -1
-          ? availableActions.length - 1
-          : (highlightIndex - 1 + availableActions.length) % availableActions.length,
-      );
+      const next = forward
+        ? (actions.slice(current + 1).find((action) => action.available) ?? availableActions[0])
+        : (actions.slice(0, Math.max(current, 0)).findLast((action) => action.available) ??
+          availableActions.at(-1));
+      if (next) rows.current.get(next.shortcut)?.focus();
       return;
     }
     if (event.key === "Enter") {
       if (event.target !== event.currentTarget) return;
-      const action = availableActions[highlightIndex];
+      const action = availableActions.find((candidate) => candidate.shortcut === highlight);
       if (!action) return;
       event.preventDefault();
       action.onClick();
     }
   };
-
-  const isHighlighted = (action: SurfaceAction) =>
-    highlightIndex !== -1 && availableActions[highlightIndex] === action;
 
   const actionIcon = (action: SurfaceAction, iconClassName = "size-4") => {
     const Icon = action.icon;
@@ -551,6 +569,7 @@ function RightPanelEmptyState(props: {
       data-workspace-focus-default
       tabIndex={0}
       onKeyDown={handleKeyDown}
+      onBlur={() => setHighlight(null)}
       role="group"
       aria-label={gt`Open a surface`}
       data-surface-launcher-keys={
@@ -571,21 +590,25 @@ function RightPanelEmptyState(props: {
               <div
                 key={action.label}
                 className="group relative"
-                onMouseEnter={() => setHighlight(availableActions.indexOf(action))}
-                onMouseLeave={() =>
-                  setHighlight((current) =>
-                    current === availableActions.indexOf(action) ? -1 : current,
-                  )
-                }
+                onMouseEnter={() => {
+                  if (rowIndex(view.document.activeElement) === -1) setHighlight(action.shortcut);
+                }}
+                onMouseLeave={() => {
+                  if (rowIndex(view.document.activeElement) === -1) setHighlight(null);
+                }}
               >
                 <button
+                  ref={(row) => setRow(action.shortcut, row)}
                   type="button"
                   onPointerEnter={"onPreload" in action ? action.onPreload : undefined}
-                  onFocus={"onPreload" in action ? action.onPreload : undefined}
+                  onFocus={() => {
+                    setHighlight(action.shortcut);
+                    if ("onPreload" in action) action.onPreload();
+                  }}
                   onClick={action.onClick}
                   className={cn(
                     "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-2.5 text-left text-sm transition-colors group-hover:bg-accent/60",
-                    isHighlighted(action) &&
+                    highlight === action.shortcut &&
                       "bg-accent/60 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2",
                   )}
                 >
@@ -635,6 +658,7 @@ function RightPanelEmptyState(props: {
                 reason={action.disabledReason}
                 trigger={
                   <div
+                    ref={(row) => setRow(action.shortcut, row)}
                     role="button"
                     tabIndex={0}
                     aria-disabled="true"
@@ -678,6 +702,8 @@ function surfaceTitle(
       return `#${surface.number}`;
     case "pull-requests":
       return resolve(msg("Linked items"));
+    case "artifacts":
+      return resolve(msg("Artifacts"));
     case "subagents":
       return resolve(msg("Subagents"));
     case "issue":
@@ -782,6 +808,8 @@ function SurfaceIcon({
       );
     case "pull-requests":
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
+    case "artifacts":
+      return <FileTextIcon className="size-3 shrink-0" />;
     case "subagents":
       return (
         <>
@@ -831,7 +859,7 @@ function sideChatTabState(shell: EnvironmentThreadShell | null) {
   if (shell.hasPendingUserInput || shell.pendingSubagentRequest === "user_input") {
     return "needs input";
   }
-  return threadRuntimeIsActive(shell.runtime) ? "running" : null;
+  return threadFollowsConnection(shell) || shell.remoteWorking ? "running" : null;
 }
 
 const NO_THREAD_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
@@ -994,6 +1022,16 @@ function tabSortingStrategy(selectionStart: number, selectionLength: number): So
   };
 }
 
+// `touchNone` keeps the same start distance for a finger as for a mouse.
+const TAB_SENSOR_OPTIONS = {
+  distance: 6,
+  touchNone: true,
+  ignoreLoneMove: true,
+  commitReleasePosition: true,
+  onAttach: () => {},
+  onFinish: () => {},
+};
+
 function SortableTabList(props: {
   surfaces: readonly RightPanelSurface[];
   selectedIds: readonly string[];
@@ -1001,7 +1039,7 @@ function SortableTabList(props: {
   onMove: RightPanelTabsProps["onMoveSurfaces"];
   children: ReactNode;
 }) {
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const sensors = useSensors(useSensor(SidebarPointerSensor, TAB_SENSOR_OPTIONS));
   const mounted = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the document-level pointer sensor can finish after this list unmounts
   useLayoutEffect(() => {
@@ -1419,6 +1457,15 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       onClick: props.onAddPullRequests,
     },
     {
+      label: msg("Artifacts"),
+      icon: FileTextIcon,
+      shortcut: "C",
+      available: props.artifactsAvailable,
+      disabledReason: messages(SURFACE_DISABLED_REASONS.artifacts),
+      onPreload: preloadThreadArtifactsPanel,
+      onClick: props.onAddArtifacts,
+    },
+    {
       label: msg("Device"),
       icon: Smartphone,
       shortcut: "M",
@@ -1773,7 +1820,16 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
               clearSelection();
             }}
           >
-            <div className="flex h-full w-max min-w-full items-center gap-1 in-data-dragging-selection:overflow-x-clip">
+            <div
+              className={cn(
+                "flex h-full w-max min-w-full items-center gap-1 in-data-dragging-selection:overflow-x-clip",
+                // Native horizontal panning cancels a finger drag even when there's nothing to scroll.
+                props.onMoveSurfaces &&
+                  props.surfaces.length > 1 &&
+                  !tabScrollState.hasOverflow &&
+                  "touch-pan-y touch-pinch-zoom",
+              )}
+            >
               <SortableTabList
                 key={props.selectionScope}
                 surfaces={props.surfaces}
@@ -1995,6 +2051,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddFiles={props.onAddFiles}
             onAddPullRequest={props.onAddPullRequest}
             onAddPullRequests={props.onAddPullRequests}
+            onAddArtifacts={props.onAddArtifacts}
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
@@ -2004,6 +2061,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             filesAvailable={props.filesAvailable}
             pullRequestAvailable={props.pullRequestAvailable}
             pullRequestsAvailable={props.pullRequestsAvailable}
+            artifactsAvailable={props.artifactsAvailable}
             deviceAvailable={props.deviceAvailable}
             subagentsAvailable={props.subagentsAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}

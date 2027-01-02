@@ -1,3 +1,4 @@
+import { hasThreadArtifacts } from "@t3tools/client-runtime/thread-artifacts";
 import * as Dialog from "../../components/ui/Dialog";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
@@ -1447,6 +1448,7 @@ function ThreadRouteContent(
           branch: null,
           worktreePath: null,
           startFromOrigin: false,
+          ...(selectedThread.captain ? { captain: true } : {}),
         },
         m,
       ),
@@ -1592,13 +1594,26 @@ function ThreadRouteContent(
   const hasSubagents = useThreadHasSubagents(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const closeInspectorSheet = use(InspectorSheetContext);
   const activityItems: AppBarMenuItem[] = [];
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",
-      title: gt`Agents`,
+      title: selectedThread?.captain ? gt`Threads` : gt`Agents`,
       icon: "person.2",
       onPress: handleOpenAgentsInspector,
+    });
+  }
+  if (selectedThreadDetailRef && hasThreadArtifacts(selectedThreadDetail)) {
+    activityItems.push({
+      id: "thread-artifacts",
+      title: m(msg("Artifacts")),
+      icon: "doc.text",
+      onPress: () => {
+        const open = () => navigation.navigate("ThreadArtifacts", selectedThreadDetailRef);
+        if (closeInspectorSheet) closeInspectorSheet(open);
+        else open();
+      },
     });
   }
   if (canShowSideChats) {
@@ -1704,7 +1719,6 @@ function ThreadRouteContent(
         feedbackSubmissions={composer.feedbackSubmissions}
         onDismissFeedback={composer.dismissFeedback}
         pendingCreationMessage={selectedThreadCreation?.message ?? null}
-        pendingHandoff={composer.pendingHandoff}
         activityRun={composer.selectedThreadActivityRun}
         activeWorkStartedAt={
           creationState?.kind === "preparing" ||

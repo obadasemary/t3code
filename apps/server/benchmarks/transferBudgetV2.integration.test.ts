@@ -66,6 +66,7 @@ import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as LegacyV1ThreadImporter from "../src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadArtifactService from "../src/orchestration-v2/ThreadArtifactService.ts";
 import * as ThreadManagementService from "../src/orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import * as ProjectService from "../src/project/ProjectService.ts";
@@ -137,6 +138,7 @@ const CLIENT_HISTORY_OPT_INS = {
 const CLIENT_SHELL_OPT_INS = {
   omitIdleSubagents: "1",
   omitOlderSettled: "1",
+  omitOlderDelegatedTasks: "1",
   compactShell: "1",
   compactIds: "1",
 } satisfies Required<
@@ -155,7 +157,10 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptPrunedOffWindowMessages: true,
   acceptHistoryGap: true,
 } satisfies Required<
-  Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence" | "eventLogId">
+  Omit<
+    OrchestrationV2SubscribeThreadInput,
+    "threadId" | "afterSequence" | "eventLogId" | "background"
+  >
 >;
 type ShellResumeField =
   | "afterSequence"
@@ -166,6 +171,7 @@ const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,
   omitIdleSubagents: true,
   omitOlderSettled: true,
+  omitOlderDelegatedTasks: true,
   compactShell: true,
   compactIds: true,
   acceptShellDeltas: true,
@@ -250,6 +256,7 @@ const makeLayerServices = (provider: ProviderDriverKind) => {
   );
   return Layer.mergeAll(
     layerManagement,
+    ThreadArtifactService.layer.pipe(Layer.provide(layerRuntime)),
     layerProjectService,
     layerEnrichment,
     layerRuntime,

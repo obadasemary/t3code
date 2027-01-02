@@ -1,4 +1,5 @@
 import { OrchestrationV2TurnItemJson } from "@t3tools/contracts/orchestrationV2";
+import { CLAUDE_ARTIFACT_TOOL_NAMES } from "@t3tools/shared/claudeArtifact";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -92,11 +93,13 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
   )`;
 
   // Deleting a thread frees the recording that a preview_recording_stop result names.
+  // Older artifact calls predate the inline output flag and may still be needed on first scan.
   const unread = sql`status IN ('completed', 'interrupted', 'cancelled')
     AND inline_work_output = 0
     AND NOT (type = 'dynamic_tool'
       AND CASE WHEN json_valid(payload_json)
         THEN COALESCE(json_extract(payload_json, '$.toolName'), '') LIKE '%preview_recording_stop'
+          OR (status = 'completed' AND COALESCE(json_extract(payload_json, '$.toolName'), '') IN ${sql.in(CLAUDE_ARTIFACT_TOOL_NAMES)})
         ELSE 1 END)`;
 
   const deleteIdleSteps = Effect.fnUntraced(function* (
@@ -117,7 +120,8 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
             AND thread.updated_at <= CASE
               WHEN CASE WHEN json_valid(thread.payload_json)
                 THEN json_extract(thread.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                  OR json_type(thread.payload_json, '$.delegatedFrom') = 'object' END
+                  OR (json_type(thread.payload_json, '$.delegatedFrom') = 'object'
+                    AND json_type(thread.payload_json, '$.takenOver') IS NOT 'object') END
               THEN ${idleSince(SUBAGENT_IDLE_DAYS)} ELSE ${idleSince(THREAD_IDLE_DAYS)}
             END
             AND NOT ${protectedThread} AND NOT ${working}
@@ -155,11 +159,6 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
                 RETURNING turn_item_id AS id, node_id
               `;
               if (rows.length === 0) return 0;
-              yield* sql`
-                DELETE FROM orchestration_v2_turn_item_positions
-                WHERE thread_id = ${thread.thread_id}
-                  AND turn_item_id IN ${sql.in(rows.map((row) => row.id))}
-              `;
               yield* sql`
                 DELETE FROM orchestration_v2_projection_nodes
                 WHERE node_id IN ${sql.in(rows.flatMap((row) => row.node_id ?? []))}
